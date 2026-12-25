@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
     inputs:
       project_dir:
-        description: "Folder containing the HyperFrames HTML scene"
+        description: "Folder containing the HTML composition"
         required: true
         default: "short"
 
@@ -20,58 +20,21 @@ jobs:
         with:
           node-version: "22"
 
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.11"
-
-      - name: Install FFmpeg, Faster-Whisper, and edge-tts
+      - name: Install FFmpeg and Python tools
         run: |
-          sudo apt-get update && sudo apt-get install -y ffmpeg
-          pip install faster-whisper edge-tts
+          sudo apt-get update
+          sudo apt-get install -y ffmpeg python3-pip
+          pip3 install --break-system-packages faster-whisper
 
-      - name: Generate voiceover if script.txt exists
+      - name: Render video with HyperFrames
         env:
-          PROJECT_DIR: ${{ inputs.project_dir || 'short' }}
+          HYPERFRAMES_NO_UPDATE_CHECK: "1"
         run: |
-          if [ -f "$PROJECT_DIR/script.txt" ]; then
-            edge-tts --voice en-US-AriaNeural --file "$PROJECT_DIR/script.txt" --write-media voice.mp3
-          fi
+          TARGET_DIR="${{ github.event.inputs.project_dir || 'short' }}"
+          npx --yes hyperframes@0.9.8 render "$TARGET_DIR" --output final-short.mp4
 
-      - name: Render HyperFrames scene
-        working-directory: ${{ inputs.project_dir || 'short' }}
-        run: npx --yes hyperframes render --output ../scene.mp4 --quality high
-
-      - name: Mix voiceover and transcribe with Faster-Whisper
-        run: |
-          if [ -f voice.mp3 ]; then
-            ffmpeg -y -i scene.mp4 -i voice.mp3 -map 0:v:0 -map 1:a:0 -c:v copy -c:a aac -shortest raw.mp4
-          else
-            cp scene.mp4 raw.mp4
-          fi
-          python -c '
-          from faster_whisper import WhisperModel
-          model = WhisperModel("small", device="cpu", compute_type="int8")
-          segments, _ = model.transcribe("raw.mp4", word_timestamps=True)
-          with open("captions.srt", "w", encoding="utf-8") as f:
-              for i, seg in enumerate(segments, 1):
-                  s_h, s_r = divmod(seg.start, 3600)
-                  s_m, s_s = divmod(s_r, 60)
-                  e_h, e_r = divmod(seg.end, 3600)
-                  e_m, e_s = divmod(e_r, 60)
-                  f.write(f"{i}\n{int(s_h):02}:{int(s_m):02}:{s_s:06.3f}".replace(".", ",")
-                          + f" --> {int(e_h):02}:{int(e_m):02}:{e_s:06.3f}\n".replace(".", ",")
-                          + f"{seg.text.strip()}\n\n")
-          '
-
-      - name: Burn captions with FFmpeg
-        run: |
-          if [ -s captions.srt ]; then
-            ffmpeg -y -i raw.mp4 -vf "subtitles=captions.srt:force_style='FontSize=18,PrimaryColour=&H00FFFFFF,OutlineColour=&H00000000,Outline=2,Alignment=2,MarginV=80'" -c:a copy final-short.mp4
-          else
-            cp raw.mp4 final-short.mp4
-          fi
-
-      - uses: actions/upload-artifact@v4
+      - name: Upload rendered video
+        uses: actions/upload-artifact@v4
         with:
           name: final-short
           path: final-short.mp4
